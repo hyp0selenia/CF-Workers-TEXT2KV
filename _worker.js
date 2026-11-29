@@ -23,10 +23,9 @@ export default {
                 return createResponse('token 有误', 403);
             }
 
-            let fileName = url.pathname.startsWith('/') ? url.pathname.substring(1) : url.pathname;
-            //fileName = fileName.toLowerCase(); // 将文件名转换为小写
+            const filePath = url.pathname.slice(1);
 
-            switch (fileName) {
+            switch (filePath) {
                 case "config":
                 case mytoken:
                     return createResponse(configHTML(url.hostname, token), 200, { 'Content-Type': 'text/html; charset=UTF-8' });
@@ -35,7 +34,7 @@ export default {
                 case "config/update.sh":
                     return createResponse(generateShScript(url.hostname, token), 200, { "Content-Disposition": 'attachment; filename=update.sh', "Content-Type": "text/plain; charset=utf-8" });
                 default:
-                    return await handleFileOperation(env.KV, fileName, url, token);
+                    return await handleFileOperation(env.KV, filePath, url);
             }
         } catch (error) {
             console.error("Error:", error);
@@ -47,33 +46,49 @@ export default {
 /**
  * 处理文件操作
  * @param {Object} KV - KV 命名空间实例
- * @param {String} fileName - 文件名
+ * @param {String} filePath - URL 路径中的文件名
  * @param {Object} url - URL 实例
- * @param {String} token - 认证 token
  */
-async function handleFileOperation(KV, fileName, url, token) {
+async function handleFileOperation(KV, filePath, url) {
     const text = url.searchParams.get('text') || null;
     const b64 = url.searchParams.get('b64') || null;
+    let fileName = filePath;
+    try {
+        fileName = decodeURIComponent(filePath);
+    } catch {
+        // 旧链接可能包含未转义的百分号。保留原键名供查找。
+    }
 
-    // 如果没有传递 text 或 b64 参数，尝试从 KV 存储中获取文件内容
+    const keys = new Set([fileName]);
+    const canReadLegacyKey = filePath.length <= 512;
+    if (canReadLegacyKey) {
+        keys.add(filePath);
+    }
+
     if (!text && !b64) {
-        const value = await KV.get(fileName, { cacheTtl: 60 });
-        if (value === null) {
-            return createResponse('File not found', 404);
+        if (canReadLegacyKey) {
+            // 早期版本自动把 URL 路径转成小写后存入 KV。
+            keys.add(filePath.toLowerCase());
         }
-        return createResponse(value);
+        const file = await findStoredFile(KV, keys);
+        return file ? createResponse(file.value) : createResponse('File not found', 404);
     }
 
-    // 如果传递了 text 或 b64 参数，将内容写入 KV 存储
-    let content = text || base64Decode(replaceSpacesWithPlus(b64));
-    await KV.put(fileName, content);
-    const verifiedContent = await KV.get(fileName, { cacheTtl: 60 });
+    const content = text || base64Decode(replaceSpacesWithPlus(b64));
+    // 更新已有的 URL 编码键，避免为同一文件创建第二条记录。
+    const existing = keys.size > 1 ? await findStoredFile(KV, keys) : null;
+    await KV.put(existing?.key ?? fileName, content);
+    return createResponse(content);
+}
 
-    if (verifiedContent !== content) {
-        throw new Error('Content verification failed after write operation');
+async function findStoredFile(KV, keys) {
+    for (const key of keys) {
+        const value = await KV.get(key, { cacheTtl: 30 });
+        if (value !== null) {
+            return { key, value };
+        }
     }
-
-    return createResponse(verifiedContent);
+    return null;
 }
 
 /**
@@ -298,21 +313,24 @@ function configHTML(domain, token) {
         </div>
     </div>
     <script>
+        function getDocumentURL() {
+            const keyword = document.getElementById('keyword').value;
+            const path = keyword.split('/').map(encodeURIComponent).join('/');
+            return 'https://${domain}/' + path + '?token=${token}&t=' + Date.now();
+        }
+
         /**
          * 查看文档内容
          */
         function viewDocument() {
-            const keyword = document.getElementById('keyword').value;
-            window.open('https://${domain}/' + keyword + '?token=${token}&t=' + Date.now(), '_blank');
+            window.open(getDocumentURL(), '_blank');
         }
 
         /**
          * 复制文档地址到剪贴板
          */
         function copyDocumentURL() {
-            const keyword = document.getElementById('keyword').value;
-            const url = 'https://${domain}/' + keyword + '?token=${token}&t=' + Date.now();
-            navigator.clipboard.writeText(url).then(() => alert('文档地址已复制到剪贴板'));
+            navigator.clipboard.writeText(getDocumentURL()).then(() => alert('文档地址已复制到剪贴板'));
         }
 
         /**

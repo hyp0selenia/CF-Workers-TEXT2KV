@@ -1,6 +1,13 @@
+import nginxWelcomePage from './nginx-welcome.html';
+
 export default {
     async fetch(request, env) {
         try {
+            const url = new URL(request.url);
+            if (url.pathname === '/') {
+                return createResponse(nginxWelcomePage, 200, { 'Content-Type': 'text/html; charset=UTF-8' });
+            }
+
             const mytoken = env.TOKEN;
             if (!mytoken) {
                 return createResponse('TOKEN 未设置', 503);
@@ -10,7 +17,6 @@ export default {
                 throw new Error('KV 命名空间未绑定');
             }
 
-            const url = new URL(request.url);
             const token = url.pathname === `/${mytoken}` ? mytoken : url.searchParams.get('token');
 
             if (token !== mytoken) {

@@ -16,9 +16,11 @@ CF-Workers-TEXT2KV 是一个在 Cloudflare Workers 上运行的无服务器应�
 1. 将包含 `wrangler.jsonc` 的代码推送到 GitHub。在 Cloudflare 的 **Workers & Pages** 中选择 **Create application → GitHub**，授权 Cloudflare 访问该仓库并选中它。已有 Worker 可在 **Settings → Builds → Connect** 关联仓库。[Cloudflare Workers Builds 文档](https://developers.cloudflare.com/workers/ci-cd/builds/)
 2. Worker 名称填 `cf-workers-text2kv`，与 `wrangler.jsonc` 一致。生产分支选 `main`，根目录使用仓库根目录，构建命令留空，部署命令填 `npx wrangler deploy`。保存并部署。以后推送到 `main` 就会触发自动部署。
 3. 首次部署会自动创建并绑定 `KV` 命名空间。若要接入已有数据，在 `wrangler.jsonc` 的 `KV` 绑定里填入现有命名空间的 `id` 再部署。[Wrangler 自动资源配置文档](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)
-4. 在 Worker 的 **Settings → Variables and Secrets** 中添加类型为 **Secret**、名称为 `TOKEN` 的运行时密钥，填入随机生成的 64 位十六进制字符串并部署。未设置 `TOKEN` 时，应用会返回 HTTP 503。[Cloudflare Worker Secrets 文档](https://developers.cloudflare.com/workers/configuration/secrets/)
+4. 在 Worker 的 **Settings → Variables and Secrets** 中添加类型为 **Secret**、名称为 `TOKEN` 的运行时密钥，填入随机生成的 64 位十六进制字符串并部署。未设置 `TOKEN` 时，访问配置页或文件会返回 HTTP 503。[Cloudflare Worker Secrets 文档](https://developers.cloudflare.com/workers/configuration/secrets/)
 
 ## 使用说明
+
+访问根路径 `/` 会直接显示 NGINX 默认欢迎页。
 
 1. **访问配置页面**
 

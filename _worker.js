@@ -23,18 +23,19 @@ export default {
                 return createResponse('token 有误', 403);
             }
 
+            const readOnly = env.onlywrite === true || env.onlywrite === 'true';
             const filePath = url.pathname.slice(1);
 
             switch (filePath) {
                 case "config":
                 case mytoken:
-                    return createResponse(configHTML(url.hostname, token), 200, { 'Content-Type': 'text/html; charset=UTF-8' });
+                    return createResponse(configHTML(url.hostname, token, readOnly), 200, { 'Content-Type': 'text/html; charset=UTF-8' });
                 case "config/update.bat":
                     return createResponse(generateBatScript(url.hostname, token), 200, { "Content-Disposition": 'attachment; filename=update.bat', "Content-Type": "text/plain; charset=utf-8" });
                 case "config/update.sh":
                     return createResponse(generateShScript(url.hostname, token), 200, { "Content-Disposition": 'attachment; filename=update.sh', "Content-Type": "text/plain; charset=utf-8" });
                 default:
-                    return await handleFileOperation(env.KV, filePath, url);
+                    return await handleFileOperation(env.KV, filePath, url, readOnly);
             }
         } catch (error) {
             console.error("Error:", error);
@@ -48,8 +49,13 @@ export default {
  * @param {Object} KV - KV 命名空间实例
  * @param {String} filePath - URL 路径中的文件名
  * @param {Object} url - URL 实例
+ * @param {Boolean} readOnly - 是否禁止写入 KV
  */
-async function handleFileOperation(KV, filePath, url) {
+async function handleFileOperation(KV, filePath, url, readOnly) {
+    if (readOnly && (url.searchParams.has('text') || url.searchParams.has('b64'))) {
+        return createResponse('KV 当前为只读模式', 403);
+    }
+
     const text = url.searchParams.get('text') || null;
     const b64 = url.searchParams.get('b64') || null;
     let fileName = filePath;
@@ -187,9 +193,10 @@ echo "更新数据完成"
  * 生成 HTML 配置页面
  * @param {String} domain - 域名
  * @param {String} token - 认证 token
+ * @param {Boolean} readOnly - 是否禁止写入 KV
  */
 
-function configHTML(domain, token) {
+function configHTML(domain, token, readOnly) {
     return `
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -293,6 +300,7 @@ function configHTML(domain, token) {
         <p>
             <strong>服务域名:</strong> ${domain}<br>
             <strong>TOKEN:</strong> ${token}<br>
+            <strong>KV 模式:</strong> ${readOnly ? '只读' : '读写'}
         </p>
         <p class="tips"><strong>注意!</strong> 因URL长度内容所限，脚本更新方式一次最多更新65行内容</p>
         <div class="flex-row">

@@ -17,6 +17,7 @@ CF-Workers-TEXT2KV 是一个在 Cloudflare Workers 上运行的无服务器应�
 2. Worker 名称填 `cf-workers-text2kv`，与 `wrangler.jsonc` 一致。生产分支选 `main`，根目录使用仓库根目录，构建命令留空，部署命令填 `npx wrangler deploy`。保存并部署。以后推送到 `main` 就会触发自动部署。
 3. 已有 `KV` 绑定会继续使用原命名空间。首次关联已有文件时，在 `wrangler.jsonc` 的 `KV` 绑定里填入存放这些文件的命名空间 `id`。若保持 `id` 省略且当前 Worker 没有绑定，Wrangler 会自动创建命名空间。[Wrangler 自动资源配置文档](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)
 4. 在 Worker 的 **Settings → Variables and Secrets** 中添加类型为 **Secret**、名称为 `TOKEN` 的运行时密钥，填入随机生成的 64 位十六进制字符串并部署。`keep_vars` 会保留后续部署前已在控制台设置的变量。未设置 `TOKEN` 时，访问配置页或文件会返回 HTTP 503。[Wrangler 配置文档](https://developers.cloudflare.com/workers/wrangler/configuration/#source-of-truth)
+5. 如需启用只读模式，在同一处添加文本变量 `onlywrite`，值填 `true`。通过 Worker 读取文件仍然可用，带 `text` 或 `b64` 的写入请求会返回 HTTP 403。「TEXT2KV 配置信息」会显示当前为「只读」或「读写」。设为 `false` 或省略该变量时，允许读写。
 
 ## 使用说明
 

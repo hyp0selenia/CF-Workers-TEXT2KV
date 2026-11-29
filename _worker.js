@@ -1,16 +1,17 @@
-let mytoken = 'passwd';
-
 export default {
     async fetch(request, env) {
         try {
-            mytoken = env.TOKEN || mytoken;
+            const mytoken = env.TOKEN;
+            if (!mytoken) {
+                return createResponse('TOKEN 未设置', 503);
+            }
 
             if (!env.KV) {
                 throw new Error('KV 命名空间未绑定');
             }
 
             const url = new URL(request.url);
-            const token = url.pathname === `/${mytoken}` ? mytoken : (url.searchParams.get('token') || "null");
+            const token = url.pathname === `/${mytoken}` ? mytoken : url.searchParams.get('token');
 
             if (token !== mytoken) {
                 return createResponse('token 有误', 403);

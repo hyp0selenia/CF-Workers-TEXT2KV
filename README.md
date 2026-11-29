@@ -11,45 +11,30 @@ CF-Workers-TEXT2KV 是一个在 Cloudflare Workers 上运行的无服务器应�
 - **安全访问控制**: 通过设置 token 参数,可以限制只有拥有正确密钥的请求才能访问您的文件。
 - **辅助工具脚本**: 提供了 Windows 批处理文件和 Linux Shell 脚本,用于方便地从本地上传文件到 KV。
 
-## 使用说明 [部署教程](https://youtu.be/crln7SNrEbQ)
+## 连接 GitHub 自动部署
 
-1. **部署到 Cloudflare Workers**
+1. 将包含 `wrangler.jsonc` 的代码推送到 GitHub。在 Cloudflare 的 **Workers & Pages** 中选择 **Create application → GitHub**，授权 Cloudflare 访问该仓库并选中它。已有 Worker 可在 **Settings → Builds → Connect** 关联仓库。[Cloudflare Workers Builds 文档](https://developers.cloudflare.com/workers/ci-cd/builds/)
+2. Worker 名称填 `cf-workers-text2kv`，与 `wrangler.jsonc` 一致。生产分支选 `main`，根目录使用仓库根目录，构建命令留空，部署命令填 `npx wrangler deploy`。保存并部署。以后推送到 `main` 就会触发自动部署。
+3. 首次部署会自动创建并绑定 `KV` 命名空间。若要接入已有数据，在 `wrangler.jsonc` 的 `KV` 绑定里填入现有命名空间的 `id` 再部署。[Wrangler 自动资源配置文档](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)
+4. 在 Worker 的 **Settings → Variables and Secrets** 中添加类型为 **Secret**、名称为 `TOKEN` 的运行时密钥，填入随机生成的 64 位十六进制字符串并部署。未设置 `TOKEN` 时，应用会返回 HTTP 503。[Cloudflare Worker Secrets 文档](https://developers.cloudflare.com/workers/configuration/secrets/)
 
-  将项目代码部署到您的 Cloudflare Workers 服务。您需要先在 Cloudflare 上创建一个 Workers 项目,然后将 `worker.js` 文件的内容复制粘贴到 Workers 编辑器中。
+## 使用说明
 
-2. **创建 KV 命名空间**
+1. **访问配置页面**
 
-  在您的 Cloudflare Workers 项目中,创建一个新的 `KV` 命名空间,用于存储文本文件。记下这个 KV 命名空间的名称,因为您需要将它绑定到 Workers 上。
+  访问 `https://您的Workers域名/config?token=您的TOKEN` 或 `https://您的Workers域名/您的TOKEN`，即可查看使用说明和脚本下载链接。
 
-3. **设置 TOKEN 变量**
-
-  - 为了增加安全性,您需要设置一个 TOKEN 变量,作为访问文件的密钥。在 Cloudflare Workers 的环境变量设置中,添加一个名为 `TOKEN` 的变量,并为其赋予一个安全的值。
-  - 默认 TOKEN 为：`passwd`
-
-4. **访问配置页面**
-
-例如 您的workers项目域名为：`txt.cmliussss.workers.dev` , token值为 `passwd`；
-  - 访问 `https://您的Workers域名/config?token=您的TOKEN` 或 `https://您的Workers域名/您的TOKEN`，您将看到一个配置页面，其中包含了使用说明和下载脚本的链接。
-  - 你的项目配置页则为：
-     ```url
-     https://txt.cmliussss.workers.dev/config?token=passwd
-     或
-     https://txt.cmliussss.workers.dev/passwd
-     ```
-
-5. **使用辅助脚本上传文件**
+2. **使用辅助脚本上传文件**
 
   - Windows 用户可以下载 `update.bat` 脚本,然后执行 `update.bat 文件名` 来上传本地文件到 KV。
   - Linux 用户可以下载 `update.sh` 脚本,执行 `./update.sh 文件名` 来上传本地文件。
   - **注意：因为URL长度限制，如果保存内容过长则只能通过直接编辑`KV`对应文件内容来实现大文件的修改保存。**
 
-6. **通过 URL 访问文件**
+3. **通过 URL 访问文件**
 
-例如 您的workers项目域名为：`txt.cmliussss.workers.dev` , token值为 `test` , 需要访问的文件名为 `ip.txt`；
-  - 构造 URL 的格式为 `https://您的Workers域名/文件名?token=您的TOKEN`。您就可以在浏览器中查看该文件的内容了。
-  - 你的访问地址则为： `https://txt.cmliussss.workers.dev/ip.txt?token=test`。
+  例如，访问 `https://您的Workers域名/ip.txt?token=您的TOKEN` 即可在浏览器中查看 `ip.txt` 的内容。
 
-7. **简单的更新文件内容**
+4. **简单的更新文件内容**
 
   要更新某个文件的内容,可以使用 URL 查询参数 `text` 或 `b64` 来指定新的文本内容或 Base64 编码后的内容。URL 的格式为:
   ```url

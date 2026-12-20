@@ -1,5 +1,7 @@
 import nginxWelcomePage from './nginx-welcome.html';
 
+const MAX_FILE_SIZE = 25 * 1024 * 1024;
+
 export default {
     async fetch(request, env) {
         try {
@@ -13,18 +15,23 @@ export default {
                 return createResponse('TOKEN 未设置', 503);
             }
 
+            const token = url.pathname === `/${mytoken}` ? mytoken : url.searchParams.get('token');
+
+            if (token !== mytoken) {
+                return createResponse(nginxWelcomePage, 200, { 'Content-Type': 'text/html; charset=UTF-8' });
+            }
+
             if (!env.KV) {
                 throw new Error('KV 命名空间未绑定');
             }
 
-            const token = url.pathname === `/${mytoken}` ? mytoken : url.searchParams.get('token');
-
-            if (token !== mytoken) {
-                return createResponse('token 有误', 403);
-            }
-
             const readOnly = env.onlywrite === true || env.onlywrite === 'true';
             const filePath = url.pathname.slice(1);
+            const rawUpload = request.method === 'POST' && !url.searchParams.has('text') && !url.searchParams.has('b64');
+
+            if (rawUpload && ['config', mytoken, 'config/update.bat', 'config/update.sh'].includes(filePath)) {
+                return createResponse('文件名与系统路径冲突', 400);
+            }
 
             switch (filePath) {
                 case "config":
@@ -35,7 +42,7 @@ export default {
                 case "config/update.sh":
                     return createResponse(generateShScript(url.hostname, token), 200, { "Content-Disposition": 'attachment; filename=update.sh', "Content-Type": "text/plain; charset=utf-8" });
                 default:
-                    return await handleFileOperation(env.KV, filePath, url, readOnly);
+                    return await handleFileOperation(env.KV, filePath, url, readOnly, rawUpload ? request : null);
             }
         } catch (error) {
             console.error("Error:", error);
@@ -50,9 +57,10 @@ export default {
  * @param {String} filePath - URL 路径中的文件名
  * @param {Object} url - URL 实例
  * @param {Boolean} readOnly - 是否禁止写入 KV
+ * @param {Request|null} uploadRequest - 原始文件上传请求
  */
-async function handleFileOperation(KV, filePath, url, readOnly) {
-    if (readOnly && (url.searchParams.has('text') || url.searchParams.has('b64'))) {
+async function handleFileOperation(KV, filePath, url, readOnly, uploadRequest) {
+    if (readOnly && (uploadRequest || url.searchParams.has('text') || url.searchParams.has('b64'))) {
         return createResponse('KV 当前为只读模式', 403);
     }
 
@@ -71,7 +79,7 @@ async function handleFileOperation(KV, filePath, url, readOnly) {
         keys.add(filePath);
     }
 
-    if (!text && !b64) {
+    if (!uploadRequest && !text && !b64) {
         if (canReadLegacyKey) {
             // 早期版本自动把 URL 路径转成小写后存入 KV。
             keys.add(filePath.toLowerCase());
@@ -80,11 +88,20 @@ async function handleFileOperation(KV, filePath, url, readOnly) {
         return file ? createResponse(file.value) : createResponse('File not found', 404);
     }
 
-    const content = text || base64Decode(replaceSpacesWithPlus(b64));
+    if (uploadRequest) {
+        if (new TextEncoder().encode(fileName).length > 512) {
+            return createResponse('文件名超过 KV 的 512 字节限制', 400);
+        }
+        if (Number(uploadRequest.headers.get('Content-Length')) > MAX_FILE_SIZE) {
+            return createResponse('文件超过 KV 的 25 MiB 限制', 413);
+        }
+    }
+
+    const content = uploadRequest ? (uploadRequest.body ?? '') : (text || base64Decode(replaceSpacesWithPlus(b64)));
     // 更新已有的 URL 编码键，避免为同一文件创建第二条记录。
     const existing = keys.size > 1 ? await findStoredFile(KV, keys) : null;
     await KV.put(existing?.key ?? fileName, content);
-    return createResponse(content);
+    return uploadRequest ? createResponse(null, 204) : createResponse(content);
 }
 
 async function findStoredFile(KV, keys) {
@@ -144,26 +161,46 @@ function replaceSpacesWithPlus(str) {
  * @param {String} token - 认证 token
  */
 function generateBatScript(domain, token) {
+    const auth = new URLSearchParams({ token }).toString().replaceAll('%', '%%');
+    const command = [
+        "$ErrorActionPreference = 'Stop';",
+        'try {',
+        '    $file = Get-Item -LiteralPath $env:TEXT2KV_FILE;',
+        "    if ($file -isnot [System.IO.FileInfo]) { throw 'Input must be a file.' };",
+        `    if ($file.Length -gt ${MAX_FILE_SIZE}) { throw 'File exceeds 25 MiB.' };`,
+        '    $name = $env:TEXT2KV_NAME;',
+        '    if (!$name) { $name = $file.Name };',
+        "    $parts = $name -split '/';",
+        "    if ($parts -contains '.' -or $parts -contains '..') { throw 'Invalid remote file name.' };",
+        "    $path = ($parts | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/';",
+        "    $url = $env:TEXT2KV_ENDPOINT + $path + '?' + $env:TEXT2KV_AUTH;",
+        '    $content = [System.IO.File]::ReadAllBytes($file.FullName);',
+        "    $response = Invoke-WebRequest -UseBasicParsing -Uri $url -Method Post -ContentType 'text/plain; charset=utf-8' -Body $content -TimeoutSec 180 -MaximumRedirection 0;",
+        "    if ($response.StatusCode -ne 204) { throw ('Unexpected HTTP status: ' + $response.StatusCode) };",
+        "    Write-Host ('Upload successful: ' + $name);",
+        '} catch {',
+        "    [Console]::Error.WriteLine('Upload failed: ' + $_.Exception.Message);",
+        '    exit 1;',
+        '}'
+    ].join(' ');
+
     return [
         '@echo off',
-        'chcp 65001',
-        'setlocal',
+        'setlocal DisableDelayedExpansion',
+        'if "%~1"=="" goto usage',
+        'if not "%~3"=="" goto usage',
+        'set "TEXT2KV_FILE=%~1"',
+        'set "TEXT2KV_NAME=%~2"',
+        `set "TEXT2KV_ENDPOINT=https://${domain}/"`,
+        `set "TEXT2KV_AUTH=${auth}"`,
         '',
-        `set "DOMAIN=${domain}"`,
-        `set "TOKEN=${token}"`,
+        `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "${command}"`,
+        'exit /b %ERRORLEVEL%',
         '',
-        'set "FILENAME=%~nx1"',
-        '',
-        'for /f "delims=" %%i in (\'powershell -command "$content = ((Get-Content -Path \'%cd%/%FILENAME%\' -Encoding UTF8) | Select-Object -First 65) -join [Environment]::NewLine; [convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($content))"\') do set "BASE64_TEXT=%%i"',
-        '',
-        'set "URL=https://%DOMAIN%/%FILENAME%?token=%TOKEN%^&b64=%BASE64_TEXT%"',
-        '',
-        'start %URL%',
-        'endlocal',
-        '',
-        'echo 更新数据完成,倒数5秒后自动关闭窗口...',
-        'timeout /t 5 >nul',
-        'exit'
+        ':usage',
+        'echo Usage: update.bat "local-file" ["remote-name"]',
+        'exit /b 1',
+        ''
     ].join('\r\n');
 }
 
@@ -174,18 +211,59 @@ function generateBatScript(domain, token) {
  */
 function generateShScript(domain, token) {
     return `#!/bin/bash
-export LANG=zh_CN.UTF-8
-DOMAIN="${domain}"
-TOKEN="${token}"
-if [ -n "$1" ]; then 
-  FILENAME="$1"
-else
-  echo "无文件名"
-  exit 1
+set -euo pipefail
+
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+    echo '用法: ./update.sh "本地文件" ["远程文件名"]' >&2
+    exit 1
 fi
-BASE64_TEXT=$(head -n 65 $FILENAME | base64 -w 0)
-curl -k "https://\${DOMAIN}/\${FILENAME}?token=\${TOKEN}&b64=\${BASE64_TEXT}"
-echo "更新数据完成"
+
+file=$1
+if [[ ! -f $file || ! -r $file ]]; then
+    echo "文件不存在或无法读取: $file" >&2
+    exit 1
+fi
+[[ $file == /* ]] || file="./$file"
+name=\${2:-\${file##*/}}
+case "/$name/" in
+    */./*|*/../*) echo '远程文件名不能包含 . 或 .. 路径段' >&2; exit 1 ;;
+esac
+
+size=$(wc -c < "$file")
+if (( size > ${MAX_FILE_SIZE} )); then
+    echo '文件超过 25 MiB 限制' >&2
+    exit 1
+fi
+if ! command -v curl >/dev/null 2>&1; then
+    echo '请先安装 curl' >&2
+    exit 1
+fi
+
+encode_path() {
+    local LC_ALL=C
+    local value=$1 char byte result='' i
+    for ((i=0; i<\${#value}; i++)); do
+        char=\${value:i:1}
+        case "$char" in
+            [-a-zA-Z0-9._~/]) result+="$char" ;;
+            *) printf -v byte '%%%02X' "'$char"; result+="$byte" ;;
+        esac
+    done
+    printf '%s' "$result"
+}
+
+url="https://${domain}/$(encode_path "$name")?${new URLSearchParams({ token })}"
+if ! status=$(curl --silent --show-error --connect-timeout 15 --max-time 180 \\
+    --output /dev/null --write-out '%{http_code}' \\
+    --header 'Content-Type: text/plain; charset=utf-8' --data-binary "@$file" "$url"); then
+    echo '上传失败，请检查网络连接' >&2
+    exit 1
+fi
+if [[ $status != 204 ]]; then
+    echo "上传失败，HTTP 状态码: $status" >&2
+    exit 1
+fi
+echo "上传成功: $name"
 `;
 }
 
@@ -197,6 +275,8 @@ echo "更新数据完成"
  */
 
 function configHTML(domain, token, readOnly) {
+    const auth = new URLSearchParams({ token }).toString();
+    const displayToken = token.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     return `
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -208,7 +288,7 @@ function configHTML(domain, token, readOnly) {
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 15px; max-width: 800px; margin: 0 auto; }
         h1 { text-align: center; }
         h2 { text-align: left; font-size:1.3rem}
-        pre,code { padding: 0px; border-radius: 8px; overflow-x: auto; white-space: nowrap; }
+        pre,code { padding: 0px; border-radius: 8px; overflow-x: auto; white-space: pre; }
         pre code { background: none; padding: 0; border: none; }
         button { 
         white-space: nowrap;
@@ -299,32 +379,35 @@ function configHTML(domain, token, readOnly) {
 
         <p>
             <strong>服务域名:</strong> ${domain}<br>
-            <strong>TOKEN:</strong> ${token}<br>
+            <strong>TOKEN:</strong> ${displayToken}<br>
             <strong>KV 模式:</strong> ${readOnly ? '只读' : '读写'}
         </p>
-        <p class="tips"><strong>注意!</strong> 因URL长度内容所限，脚本更新方式一次最多更新65行内容</p>
+        <p class="tips">脚本支持完整上传 UTF-8 文本文件（最大 25 MiB，允许空文件）。默认使用本地文件名，可通过第二个参数指定 KV 文件名。${readOnly ? '<br><strong>当前为只读模式，暂无法上传。</strong>' : ''}</p>
         <div class="flex-row">
             <h2>Windows 脚本:</h2>
-            <button class="download-button" onclick="window.open('https://${domain}/config/update.bat?token=${token}&t=' + Date.now(), '_blank')">点击下载</button>
+            <button class="download-button" onclick="window.location.href='https://${domain}/config/update.bat?${auth}'">点击下载</button>
         </div>
-            <pre><code>update.bat ip.txt</code></pre>
+            <pre><code class="language-dos">.\\update.bat "ip.txt"
+.\\update.bat "C:\\data\\my file.txt" "configs/ip.txt"</code></pre>
         <div class="flex-row">
             <h2>Linux 脚本:</h2>
-            <button class="download-button" onclick="copyLinuxScript()">点击复制</button>
+            <button class="download-button" onclick="copyLinuxScript()">复制下载命令</button>
         </div>
-            <pre><code class="language-bash">curl "https://${domain}/config/update.sh?token=${token}&t=$(date +%s%N)" -o update.sh && chmod +x update.sh</code></pre>
+            <pre><code class="language-bash" id="linux-download-command">curl -fsS "https://${domain}/config/update.sh?${auth}" -o update.sh &amp;&amp; chmod +x update.sh</code></pre>
+            <pre><code class="language-bash">./update.sh "ip.txt"
+./update.sh "/path/to/my file.txt" "configs/ip.txt"</code></pre>
             <h2>在线文档查询:</h2>
-        <div class="input-button-container">
+        <form class="input-button-container" onsubmit="event.preventDefault(); viewDocument();">
             <input type="text" id="keyword" placeholder="请输入要查询的文档">
-            <button onclick="viewDocument()">查看文档内容</button>
-            <button onclick="copyDocumentURL()">复制文档地址</button>
-        </div>
+            <button type="submit">查看文档内容</button>
+            <button type="button" onclick="copyDocumentURL()">复制文档地址</button>
+        </form>
     </div>
     <script>
         function getDocumentURL() {
             const keyword = document.getElementById('keyword').value;
             const path = keyword.split('/').map(encodeURIComponent).join('/');
-            return 'https://${domain}/' + path + '?token=${token}&t=' + Date.now();
+            return 'https://${domain}/' + path + '?${auth}&t=' + Date.now();
         }
 
         /**
@@ -345,7 +428,7 @@ function configHTML(domain, token, readOnly) {
          * 复制 Linux 脚本到剪贴板
          */
         function copyLinuxScript() {
-            const script = \`curl "https://${domain}/config/update.sh?token=${token}&t=$(date +%s%N)" -o update.sh && chmod +x update.sh\`;
+            const script = document.getElementById('linux-download-command').textContent;
             navigator.clipboard.writeText(script).then(() => alert('已复制到剪贴板'));
         }
     </script>
